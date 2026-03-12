@@ -1,0 +1,351 @@
+*jvim.txt*	JSON editing utilities for Vim	*jvim* *jvim.vim*
+
+Author:  k2hyun <https://github.com/k2hyun>
+License: Same terms as Vim itself (see |license|)
+
+==============================================================================
+CONTENTS                                              *jvim-contents*
+
+    1. Introduction ............................ |jvim-introduction|
+    2. Installation ............................ |jvim-install|
+    3. Configuration ........................... |jvim-config|
+    4. Commands ................................ |jvim-commands|
+    5. Folding ................................. |jvim-folding|
+    6. Embedded JSON ........................... |jvim-embed|
+    7. JSONPath ................................ |jvim-jsonpath|
+    8. JSONL ................................... |jvim-jsonl|
+    9. Mappings ................................ |jvim-mappings|
+   10. About ................................... |jvim-about|
+
+==============================================================================
+1. Introduction                                       *jvim-introduction*
+
+jvim is a Vim plugin that provides JSON editing utilities inspired by the
+jvim TUI editor.  Features include structure-aware folding, pretty
+formatting, validation, JSONPath search with value filters, JSONL record
+navigation, and embedded JSON editing in scratch buffers.
+
+The plugin automatically activates for JSON and JSONL files.
+
+==============================================================================
+2. Installation                                       *jvim-install*
+
+Using vim-plug: >
+    Plug 'k2hyun/vim-jvim'
+<
+Using lazy.nvim: >
+    { 'k2hyun/vim-jvim' }
+<
+Using packer.nvim: >
+    use 'k2hyun/vim-jvim'
+<
+Manual installation:
+
+    Clone the repository and add it to your runtime path: >
+        git clone https://github.com/k2hyun/vim-jvim ~/.vim/pack/plugins/start/vim-jvim
+<
+After installing, generate help tags: >
+    :helptags ~/.vim/pack/plugins/start/vim-jvim/doc
+<
+==============================================================================
+3. Configuration                                      *jvim-config*
+
+All configuration variables use the `g:` prefix and can be set in your
+vimrc.  Defaults are shown in parentheses.
+
+                                              *g:jvim_fold_enabled*
+g:jvim_fold_enabled ~
+        Enable structure-aware JSON folding.  When set to 0, the
+        foldmethod, foldexpr, and foldtext settings are not applied
+        to JSON buffers.
+        (default: 1)
+
+                                              *g:jvim_fold_string_threshold*
+g:jvim_fold_string_threshold ~
+        Minimum character length for a string value to be concealed
+        with an ellipsis.  Set to 0 to disable string concealing.
+        (default: 60)
+
+                                              *g:jvim_format_indent*
+g:jvim_format_indent ~
+        Number of spaces per indentation level used by |:JFmt|.
+        (default: 4)
+
+                                              *g:jvim_validate_on_save*
+g:jvim_validate_on_save ~
+        When set to 1, automatically run |:JValidate| before
+        writing JSON and JSONL files.  Errors are shown in the
+        quickfix list.
+        (default: 0)
+
+                                              *g:jvim_jsonl_auto_detect*
+g:jvim_jsonl_auto_detect ~
+        Automatically detect JSONL files.  Files with a `.jsonl`
+        extension are always detected.  For other files, the plugin
+        checks whether the first non-blank lines are each valid
+        JSON objects.
+        (default: 1)
+
+                                              *g:jvim_jsonpath_override_slash*
+g:jvim_jsonpath_override_slash ~
+        Override the |/| key in normal mode for JSON buffers.  When
+        enabled, typing `/` followed by a pattern starting with `$`
+        triggers a |:JPath| search instead of a regular Vim search.
+        Non-`$` patterns fall through to the built-in search.
+        (default: 0)
+
+==============================================================================
+4. Commands                                           *jvim-commands*
+
+                                                      *:JFmt*
+:JFmt [indent]
+        Pretty-print the current buffer.  Uses [indent] spaces per
+        level, falling back to |g:jvim_format_indent| when omitted.
+        In JSONL buffers, each record is formatted independently
+        and separated by blank lines.
+
+                                                      *:JValidate*
+:JValidate
+        Validate the current buffer as JSON or JSONL.  Errors are
+        reported in the quickfix list.  For JSONL, validation stops
+        at the first invalid record.
+        Valid JSON produces a success message and closes the
+        quickfix window.
+
+                                                      *:JPath*
+:JPath {pattern}
+        Search the buffer using a JSONPath expression.  Matches are
+        highlighted and can be navigated with |n| and |N|.
+        See |jvim-jsonpath| for the full syntax and value filter
+        support.
+
+        Example: >
+            :JPath $.store.book[*].author
+            :JPath $..name=John
+            :JPath $..price>10
+<
+                                                      *:JRecord*
+:JRecord {n}
+        Jump to the {n}-th JSONL record (1-based).  Only available
+        in JSONL buffers.  See |jvim-jsonl|.
+
+                                                      *:JNext*
+:JNext
+        Jump to the next JSONL record.  The cursor moves past the
+        current blank-line separator to the start of the next
+        record.
+
+                                                      *:JPrev*
+:JPrev
+        Jump to the previous JSONL record.  The cursor moves back
+        past the blank-line separator to the start of the previous
+        record.
+
+                                                      *:JEmbed*
+:JEmbed
+        Open the embedded JSON string under the cursor in a scratch
+        buffer.  Equivalent to the |ej| mapping.  See |jvim-embed|.
+
+==============================================================================
+5. Folding                                            *jvim-folding*
+
+When |g:jvim_fold_enabled| is set (the default), jvim configures
+structure-aware folding for JSON buffers:
+
+  foldmethod    `expr`
+  foldexpr      `JvimFoldExpr(v:lnum)`
+  foldtext      `JvimFoldText()`
+
+The fold expression works as follows:
+
+  - A line ending with `{` or `[` starts a new fold.
+  - A line starting with `}` or `]` ends the fold.
+  - All other lines inherit the level of the previous line.
+
+The fold text shows a summary like: >
+    "items": [ ... (5 items, 12 lines) ]
+    "config": { ... (3 keys, 8 lines) }
+<
+                                              *jvim-conceal*
+Long string values are concealed when their length exceeds
+|g:jvim_fold_string_threshold| (default 60 characters).  The
+concealed text is replaced with an ellipsis character.  Conceal
+settings applied:
+
+  conceallevel   2
+  concealcursor  nvic
+
+==============================================================================
+6. Embedded JSON                              *jvim-embed* *jvim-ej*
+
+Embedded JSON editing allows you to open a JSON string value
+(containing a serialized object or array) in a dedicated scratch
+split for comfortable editing.
+
+Usage ~
+
+  1. Place the cursor on a line containing a string value that
+     holds valid JSON (e.g., `"data": "{\"key\":\"val\"}"`).
+  2. Press |ej| or run |:JEmbed|.
+  3. A split buffer opens with the embedded JSON pretty-printed.
+  4. Edit the JSON as needed.
+  5. Use |:w| to minify and write back to the parent buffer.
+  6. Use |:q| to close (warns if unsaved), or |:q!| to discard.
+
+The scratch buffer name shows the nesting level: >
+    [ej:level-1]
+<
+Nesting ~
+
+You can invoke |ej| inside an embedded buffer to open a further
+nested level.  Each level tracks its own parent, and writing
+propagates changes back through the chain.
+
+The buffer is configured with:
+
+  buftype     `acwrite`  (custom write via BufWriteCmd)
+  bufhidden   `wipe`     (deleted when hidden)
+  noswapfile
+
+==============================================================================
+7. JSONPath                                           *jvim-jsonpath*
+
+The |:JPath| command implements a subset of JSONPath for searching
+structured JSON buffers.
+
+Syntax ~
+                                              *jvim-jsonpath-syntax*
+All paths must start with `$` (the root):
+
+  `$.key`         Access a child key
+  `$[n]`          Access array element by index (0-based)
+  `$[*]`          Wildcard: all elements in an array or object
+  `$..key`        Recursive descent: find `key` at any depth
+  `$['key']`      Bracket notation for keys (single or double
+                quotes)
+  `$[-1]`         Negative array index (from end)
+
+These can be combined freely: >
+    $.store.book[0].title
+    $..book[*].author
+    $.users[*].address['zip-code']
+<
+Value Filters ~
+                                              *jvim-jsonpath-filter*
+Append an operator and value directly after the path to filter
+matches by their value:
+
+  Operator   Description ~
+  `=`          Equal
+  `!=`         Not equal
+  `>`          Greater than
+  `<`          Less than
+  `>=`         Greater than or equal
+  `<=`         Less than or equal
+  `~`          Regex match (Vim regex)
+
+Examples: >
+    :JPath $..name=John
+    :JPath $..price>9.99
+    :JPath $..status!=active
+    :JPath $..email~@example\.com
+<
+Navigation ~
+
+After a |:JPath| search, the |n| and |N| keys are temporarily
+remapped to cycle through matches (forward and backward).  The
+current match is highlighted using the `Search` highlight group.
+
+A status message shows the current position: >
+    jvim: [2/5] matches
+<
+The original |n|/|N| behavior is restored when a new regular Vim
+search (|/|) is performed.
+
+Slash Override ~
+                                              *jvim-jsonpath-slash*
+When |g:jvim_jsonpath_override_slash| is enabled, the |/| key in
+normal mode is overridden for JSON buffers.  If the entered pattern
+starts with `$`, it is routed to |:JPath|; otherwise, the built-in
+Vim search is used.
+
+==============================================================================
+8. JSONL                                              *jvim-jsonl*
+
+JSONL (JSON Lines) files contain one JSON value per line.  jvim
+supports pretty-printed JSONL where records are separated by blank
+lines.
+
+Auto-detection ~
+                                              *jvim-jsonl-detect*
+When |g:jvim_jsonl_auto_detect| is enabled:
+
+  - Files with a `.jsonl` extension are detected immediately.
+  - Other files are inspected: if at least two non-blank lines
+    each contain valid JSON and the whole buffer is not a single
+    valid JSON document, the buffer is treated as JSONL.
+
+When detected, `b:jvim_jsonl` is set to 1 and the statusline is
+updated.
+
+Record Navigation ~
+
+  |:JRecord| {n}   Jump to record {n} (1-based)
+  |:JNext|         Jump to the next record
+  |:JPrev|         Jump to the previous record
+
+Statusline ~
+                                              *jvim-jsonl-statusline*
+JSONL buffers show the current record position in the statusline: >
+    JSONL [3/10]
+<
+You can use `JvimJsonlStatusline()` in a custom statusline: >
+    set statusline+=%{JvimJsonlStatusline()}
+<
+The following functions are also available:
+
+  `JvimJsonlCurrentRecord()`      Current record number (1-based)
+  `JvimJsonlTotalRecords()`       Total number of records
+
+==============================================================================
+9. Mappings                                           *jvim-mappings*
+
+Buffer-local mappings (JSON filetype): ~
+
+  Key       Mode   Description ~
+  `ej`        n      Open embedded JSON in scratch split
+                   (see |jvim-embed|)
+
+Temporary mappings (active after |:JPath|): ~
+
+  Key       Mode   Description ~
+  `n`         n      Jump to next JSONPath match
+  `N`         n      Jump to previous JSONPath match
+
+Optional mapping (when |g:jvim_jsonpath_override_slash| is set): ~
+
+  Key       Mode   Description ~
+  `/`         n      Smart search: `$`-prefixed patterns use
+                   |:JPath|, others use built-in search
+
+==============================================================================
+10. About                                             *jvim-about*
+
+The Vim plugin is developed and maintained on GitHub:
+
+    https://github.com/k2hyun/vim-jvim
+
+Bug reports and feature requests:
+
+    https://github.com/k2hyun/vim-jvim/issues
+
+This plugin is part of the jvim project, which also includes a
+standalone TUI JSON editor built with Python and Textual:
+
+    https://github.com/k2hyun/jvim
+
+Install the TUI editor via pip: >
+    pip install jvim
+<
+==============================================================================
+ vim:tw=78:ts=8:ft=help:norl:
