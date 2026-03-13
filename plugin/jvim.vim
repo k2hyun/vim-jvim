@@ -60,8 +60,12 @@ function! s:setup_json_buffer() abort
   let b:did_jvim_ftplugin = 1
 
   call s:fold_setup()
-  call s:fold_conceal_setup()
-  setlocal conceallevel=2 concealcursor=nc
+
+  " JSONL: conceal 비활성화 (따옴표 숨김 + 줄 폭 계산 오류 방지)
+  if !get(b:, 'jvim_jsonl', 0)
+    call s:fold_conceal_setup()
+    setlocal conceallevel=2 concealcursor=nc
+  endif
 
   execute 'nnoremap <buffer> <silent> ej :call ' . s:sid . 'embed_edit()<CR>'
 
@@ -176,6 +180,17 @@ function! s:count_items(start, end) abort
   return l:count
 endfunction
 
+" 이중 백슬래시 판별: 연속 백슬래시 개수가 홀수면 이스케이프
+function! s:is_escaped(line, i) abort
+  let l:n = 0
+  let l:j = a:i - 1
+  while l:j >= 0 && a:line[l:j] ==# '\'
+    let l:n += 1
+    let l:j -= 1
+  endwhile
+  return l:n % 2 == 1
+endfunction
+
 function! s:bracket_delta(line) abort
   let l:delta = 0
   let l:in_string = 0
@@ -184,7 +199,7 @@ function! s:bracket_delta(line) abort
   while l:i < l:len
     let l:ch = a:line[l:i]
     if l:in_string
-      if l:ch ==# '"' && (l:i == 0 || a:line[l:i - 1] !=# '\')
+      if l:ch ==# '"' && !s:is_escaped(a:line, l:i)
         let l:in_string = 0
       endif
     else
@@ -333,38 +348,117 @@ function! s:validate_json() abort
 endfunction
 
 function! s:validate_jsonl() abort
-  let l:lnum = 0
-  for l:line in getline(1, '$')
-    let l:lnum += 1
-    let l:stripped = trim(l:line)
-    if l:stripped ==# ''
-      continue
-    endif
+  let l:ranges = s:jsonl_record_ranges()
+  let l:valid_count = 0
+  for [l:start, l:end] in l:ranges
+    let l:lines = []
+    let l:ln = l:start
+    while l:ln <= l:end
+      let l:stripped = trim(getline(l:ln))
+      if l:stripped !=# ''
+        call add(l:lines, l:stripped)
+      endif
+      let l:ln += 1
+    endwhile
+    let l:text = join(l:lines, '')
     try
-      call json_decode(l:stripped)
+      call json_decode(l:text)
+      let l:valid_count += 1
     catch
       let l:msg = substitute(v:exception, '^Vim(.*):.\{-}:', '', '')
       call setqflist([{
-            \ 'bufnr': bufnr('%'), 'lnum': l:lnum,
-            \ 'text': printf('Invalid JSON at line %d: %s', l:lnum, l:msg)}])
+            \ 'bufnr': bufnr('%'), 'lnum': l:start,
+            \ 'text': printf('Invalid JSON at record %d (line %d): %s',
+            \   l:valid_count + 1, l:start, l:msg)}])
       copen
       echohl ErrorMsg
-      echomsg printf('JValidate: error at line %d — %s', l:lnum, l:msg)
+      echomsg printf('JValidate: error at record %d (line %d) — %s',
+            \ l:valid_count + 1, l:start, l:msg)
       echohl None
       return
     endtry
   endfor
   cclose
-  echomsg printf('JValidate: all %d records valid', l:lnum)
+  echomsg printf('JValidate: all %d records valid', l:valid_count)
+endfunction
+
+" JSONL 레코드 범위 통합: 모든 JSONL 함수의 소스 오브 트루스
+function! s:jsonl_record_ranges() abort
+  let l:blocks = []
+  let l:start = 0
+  let l:in_block = 0
+  let l:lnum = 0
+  for l:line in getline(1, '$')
+    let l:lnum += 1
+    if trim(l:line) !=# ''
+      if !l:in_block
+        let l:start = l:lnum
+        let l:in_block = 1
+      endif
+    else
+      if l:in_block
+        call add(l:blocks, [l:start, l:lnum - 1])
+        let l:in_block = 0
+      endif
+    endif
+  endfor
+  if l:in_block
+    call add(l:blocks, [l:start, l:lnum])
+  endif
+
+  " 블록이 1개뿐이면 줄 기반인지 판별
+  if len(l:blocks) == 1
+    let l:first_line = trim(getline(l:blocks[0][0]))
+    try
+      call json_decode(l:first_line)
+      " 유효 → 줄 기반 (표준 JSONL)
+      let l:ranges = []
+      let l:ln = l:blocks[0][0]
+      while l:ln <= l:blocks[0][1]
+        if trim(getline(l:ln)) !=# ''
+          call add(l:ranges, [l:ln, l:ln])
+        endif
+        let l:ln += 1
+      endwhile
+      return l:ranges
+    catch
+      " 실패 → 블록 기반 (포맷된 JSONL)
+      return l:blocks
+    endtry
+  endif
+
+  return l:blocks
+endfunction
+
+" 현재 위치의 레코드 인덱스 (0-based) 반환
+function! s:jsonl_current_index(ranges, lnum) abort
+  let l:rec = 0
+  for [l:start, l:end] in a:ranges
+    if a:lnum < l:start
+      break
+    endif
+    let l:rec += 1
+    if a:lnum <= l:end
+      break
+    endif
+  endfor
+  return l:rec
 endfunction
 
 function! s:collect_jsonl_records() abort
+  let l:ranges = s:jsonl_record_ranges()
   let l:records = []
-  for l:line in getline(1, '$')
-    let l:stripped = trim(l:line)
-    if l:stripped !=# ''
-      call add(l:records, l:stripped)
-    endif
+  for [l:start, l:end] in l:ranges
+    let l:lines = []
+    let l:ln = l:start
+    while l:ln <= l:end
+      let l:stripped = trim(getline(l:ln))
+      if l:stripped !=# ''
+        call add(l:lines, l:stripped)
+      endif
+      let l:ln += 1
+    endwhile
+    call add(l:records, join(l:lines, ''))
   endfor
   return l:records
 endfunction
@@ -473,7 +567,7 @@ function! s:embed_find_string_at_cursor() abort
       let l:start = l:i
       let l:i += 1
       while l:i < l:len
-        if l:line[l:i] ==# '"' && (l:i == 0 || l:line[l:i - 1] !=# '\')
+        if l:line[l:i] ==# '"' && !s:is_escaped(l:line, l:i)
           let l:raw = strpart(l:line, l:start + 1, l:i - l:start - 1)
           try
             let l:content = json_decode('"' . l:raw . '"')
@@ -763,7 +857,7 @@ function! s:jp_build_key_index(lines) abort
       endif
       let l:epos = l:qpos + 1
       while l:epos < len(l:line)
-        if l:line[l:epos] ==# '"' && (l:epos == 0 || l:line[l:epos - 1] !=# '\')
+        if l:line[l:epos] ==# '"' && !s:is_escaped(l:line, l:epos)
           break
         endif
         let l:epos += 1
@@ -977,7 +1071,7 @@ function! s:jp_find_array_element(lines, row, col, index) abort
     while l:c < len(l:line)
       let l:ch = l:line[l:c]
       if l:in_string
-        if l:ch ==# '"' && (l:c == 0 || l:line[l:c - 1] !=# '\')
+        if l:ch ==# '"' && !s:is_escaped(l:line, l:c)
           let l:in_string = 0
         endif
         let l:c += 1
@@ -1025,7 +1119,7 @@ function! s:jp_find_value_end(line, start) abort
   if l:ch ==# '"'
     let l:i = a:start + 1
     while l:i < len(a:line)
-      if a:line[l:i] ==# '"' && a:line[l:i - 1] !=# '\' | return l:i + 1 | endif
+      if a:line[l:i] ==# '"' && !s:is_escaped(a:line, l:i) | return l:i + 1 | endif
       let l:i += 1
     endwhile
     return len(a:line)
@@ -1143,46 +1237,36 @@ function! s:jsonl_goto_record(n) abort
     echohl WarningMsg | echomsg 'JRecord: record number must be >= 1' | echohl None
     return
   endif
-  let l:total = JvimJsonlTotalRecords()
+  let l:ranges = s:jsonl_record_ranges()
+  let l:total = len(l:ranges)
   if l:target > l:total
     echohl WarningMsg
     echomsg printf('JRecord: record %d out of range (total: %d)', l:target, l:total)
     echohl None
     return
   endif
-
-  let l:rec = 0
-  let l:in_block = 0
-  let l:lnum = 0
-  for l:line in getline(1, '$')
-    let l:lnum += 1
-    if trim(l:line) !=# ''
-      if !l:in_block
-        let l:rec += 1
-        if l:rec == l:target
-          call cursor(l:lnum, 1)
-          normal! zz
-          return
-        endif
-        let l:in_block = 1
-      endif
-    else
-      let l:in_block = 0
-    endif
-  endfor
+  call cursor(l:ranges[l:target - 1][0], 1)
+  normal! zz
 endfunction
 
 function! s:jsonl_next_record() abort
-  let l:lnum = line('.')
-  let l:last = line('$')
-  while l:lnum <= l:last && trim(getline(l:lnum)) !=# ''
-    let l:lnum += 1
+  let l:ranges = s:jsonl_record_ranges()
+  let l:cur = line('.')
+  let l:current_rec = -1
+  let l:i = 0
+  while l:i < len(l:ranges)
+    if l:cur >= l:ranges[l:i][0] && l:cur <= l:ranges[l:i][1]
+      let l:current_rec = l:i
+      break
+    elseif l:cur < l:ranges[l:i][0]
+      break
+    endif
+    let l:i += 1
   endwhile
-  while l:lnum <= l:last && trim(getline(l:lnum)) ==# ''
-    let l:lnum += 1
-  endwhile
-  if l:lnum <= l:last
-    call cursor(l:lnum, 1)
+
+  let l:next = l:current_rec >= 0 ? l:current_rec + 1 : l:i
+  if l:next < len(l:ranges)
+    call cursor(l:ranges[l:next][0], 1)
     normal! zz
   else
     echohl WarningMsg | echomsg 'JNext: already at last record' | echohl None
@@ -1190,64 +1274,27 @@ function! s:jsonl_next_record() abort
 endfunction
 
 function! s:jsonl_prev_record() abort
-  let l:lnum = line('.') - 1
-  while l:lnum >= 1 && trim(getline(l:lnum)) !=# ''
-    let l:lnum -= 1
-  endwhile
-  while l:lnum >= 1 && trim(getline(l:lnum)) ==# ''
-    let l:lnum -= 1
-  endwhile
-  if l:lnum < 1
-    let l:lnum = 1
-    while l:lnum <= line('$') && trim(getline(l:lnum)) ==# ''
-      let l:lnum += 1
-    endwhile
-    if l:lnum <= line('$')
-      call cursor(l:lnum, 1)
+  let l:ranges = s:jsonl_record_ranges()
+  let l:idx = s:jsonl_current_index(l:ranges, line('.'))
+  if l:idx > 1
+    call cursor(l:ranges[l:idx - 2][0], 1)
+    normal! zz
+  else
+    if !empty(l:ranges)
+      call cursor(l:ranges[0][0], 1)
       normal! zz
     endif
     echohl WarningMsg | echomsg 'JPrev: already at first record' | echohl None
-    return
   endif
-  while l:lnum > 1 && trim(getline(l:lnum - 1)) !=# ''
-    let l:lnum -= 1
-  endwhile
-  call cursor(l:lnum, 1)
-  normal! zz
 endfunction
 
 " 전역 함수: statusline 옵션에서 참조
 function! JvimJsonlCurrentRecord() abort
-  let l:cur = line('.')
-  let l:rec = 0
-  let l:in_block = 0
-  for l:line in getline(1, l:cur)
-    if trim(l:line) !=# ''
-      if !l:in_block
-        let l:rec += 1
-        let l:in_block = 1
-      endif
-    else
-      let l:in_block = 0
-    endif
-  endfor
-  return l:rec
+  return s:jsonl_current_index(s:jsonl_record_ranges(), line('.'))
 endfunction
 
 function! JvimJsonlTotalRecords() abort
-  let l:rec = 0
-  let l:in_block = 0
-  for l:line in getline(1, '$')
-    if trim(l:line) !=# ''
-      if !l:in_block
-        let l:rec += 1
-        let l:in_block = 1
-      endif
-    else
-      let l:in_block = 0
-    endif
-  endfor
-  return l:rec
+  return len(s:jsonl_record_ranges())
 endfunction
 
 function! JvimJsonlStatusline() abort
@@ -1266,6 +1313,29 @@ function! s:jsonl_activate() abort
 endfunction
 
 " ===========================================================================
+" Testing — g:jvim_testing 활성화 시 s: 함수를 전역으로 노출
+" ===========================================================================
+
+if get(g:, 'jvim_testing', 0)
+  let g:jvim_test = {}
+  let g:jvim_test.bracket_delta     = function('s:bracket_delta')
+  let g:jvim_test.stringify          = function('s:stringify')
+  let g:jvim_test.jp_parse_filter    = function('s:jp_parse_filter')
+  let g:jvim_test.jp_find            = function('s:jp_find')
+  let g:jvim_test.jp_value_matches   = function('s:jp_value_matches')
+  let g:jvim_test.jp_next_segment    = function('s:jp_next_segment')
+  let g:jvim_test.jp_parse_json_value = function('s:jp_parse_json_value')
+  let g:jvim_test.jp_find_value_end  = function('s:jp_find_value_end')
+  let g:jvim_test.count_keys         = function('s:count_keys')
+  let g:jvim_test.count_items        = function('s:count_items')
+  let g:jvim_test.fmt_json           = function('s:fmt_json')
+  let g:jvim_test.validate_json      = function('s:validate_json')
+  let g:jvim_test.validate_jsonl     = function('s:validate_jsonl')
+  let g:jvim_test.collect_jsonl_records = function('s:collect_jsonl_records')
+  let g:jvim_test.jsonl_record_ranges = function('s:jsonl_record_ranges')
+  let g:jvim_test.is_escaped         = function('s:is_escaped')
+  let g:jvim_test.jsonl_detect       = function('s:jsonl_detect')
+endif
 
 let &cpo = s:save_cpo
 unlet s:save_cpo
